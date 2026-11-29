@@ -1,0 +1,9 @@
+30 100
+MAYDAY-404 RULES
+- Survive all 30 ticks (30 seconds each). Each turn you have 2 actions.
+- Wrong command: -5 credibility (-10 while a cyber alert is active).
+- Gains: land +2, hijack +20, cyber +15, war +30, missing flight +20.
+- Penalties: crash -50, emergency on Runway 04/17 -10, failed cyber -15.
+- WIN: reach the last tick with no crash, hijack, cyber breach or war failure.
+- LOSE: any crash, hijack, cyber breach, war failure, or credibility 0.
+- Viewing radar/manifest/map is free. Option 23 ends the turn.

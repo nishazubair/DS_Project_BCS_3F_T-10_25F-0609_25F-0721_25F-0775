@@ -1,0 +1,10 @@
+3 NORMAL BB-301 Airbus_A320neo BlackBox Control_Tower Runway_12 150 12 -
+6 HIJACK BB-512 Airbus_A320neo BlackBox Syntax_Sector Runway_17 140 14 Dangling_Jet
+9 CYBER Phantom_Root - - Syntax_Sector - 0 0 -
+12 FUEL BB-620 ATR_72 BlackBox Air_Segment Runway_09 70 8 -
+15 MEDICAL BB-710 MedEvac-1 BlackBox Holding_Delta Runway_12 6 12 -
+17 MISSING PK404 - - Syntax_Sector - 9 54 -
+20 WEATHER BB-833 Viking_DHC-8 BlackBox Cache_Fly Runway_04 60 10 -
+23 WAR NA-640 Fighting_Falcon_F-16 NullAir Alpha_Tree Runway_17 1 20 -
+23 WAR NA-429 MiG-21 NullAir Alpha_Tree Runway_17 1 20 -
+26 MECH BB-900 Airbus_A320neo BlackBox Control_Tower Runway_12 150 10 -
