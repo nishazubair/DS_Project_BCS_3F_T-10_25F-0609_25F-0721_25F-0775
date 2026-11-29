@@ -693,6 +693,12 @@ public:
     }
     int addSector(const string& name) { names[n] = name; return n++; }
     void addCorridor(int a, int b, int w) {      // undirected: add both directions in both structures
+        if (mat[a][b] > 0) {                     // corridor already exists: only update its weight, no duplicate edge
+            for (Edge* e = adj[a]; e; e = e->next) if (e->to == b) e->w = w;
+            for (Edge* e = adj[b]; e; e = e->next) if (e->to == a) e->w = w;
+            mat[a][b] = mat[b][a] = w;
+            return;
+        }
         adj[a] = new Edge{ b, w, adj[a] }; adj[b] = new Edge{ a, w, adj[b] };
         mat[a][b] = mat[b][a] = w;
     }
