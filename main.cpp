@@ -66,9 +66,9 @@ inline bool printFile(const string& fn, int skip = 0) {
 }
 
 // escalation window (in ticks) for each priority
-inline int windowFor(int p) {
+inline int windowFor(int p, const string& threat = "") {
     if (p == 1) return 2;                  // war
-    if (p == 2) return 3;                  // hijack
+    if (p == 2) return threat == "Overflow Jet" ? 3 : 2;   // hijack: each hijacker group has its own window
     if (p == 5 || p == 8) return 5;        // fuel, mechanical
     if (p == 6 || p == 7) return 4;        // medical, weather
     return 8;                              // normal
