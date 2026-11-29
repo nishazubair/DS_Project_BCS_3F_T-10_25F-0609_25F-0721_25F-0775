@@ -1,7 +1,9 @@
+#define _CRT_SECURE_NO_WARNINGS
 #include <iostream>
 #include <fstream>
 #include <string>
 #include <cstdlib>
+#include <ctime>
 using namespace std;
 
 const int HASH_SIZE = 101;   // prime table size for the hash table
@@ -895,6 +897,114 @@ public:
             resetSets(); int comps = n;
             for (int k = 0; k < nt; k++) if (k != skip) { int ra = findSet(tree[k].a), rb = findSet(tree[k].b); if (ra != rb) { par[ra] = rb; comps--; } }
             cout << "  Without " << g.nameOf(tree[skip].a) << " <-> " << g.nameOf(tree[skip].b) << ": " << comps << " parts" << (comps > 1 ? " (DISCONNECTED)" : "") << endl;
+        }
+    }
+};
+
+
+// =====================================================================
+//  PERSON 3 | MODULE 11 : LeaderBoard
+//  Persistent results in leaderboard.txt (one line per game, fields
+//  separated by '|'). Also holds the file loaders for flights, crew,
+//  airspace and scenario so all file I/O lives in one place.
+// =====================================================================
+// one scheduled event of scenario.txt (a flight, cyber alert or missing flight)
+struct Event { int tick, pax, fuel; string type, callsign, aircraft, airline, sector, runway, threat; bool used; };
+
+// splits "a|b|c" into fields; returns how many fields the line has
+inline int splitBar(const string& line, string* out, int maxN) {
+    int n = 0; string cur;
+    for (int i = 0; i < (int)line.size(); i++) {
+        if (line[i] == '|') { if (n < maxN) out[n] = cur; n++; cur = ""; }
+        else cur += line[i];
+    }
+    if (n < maxN) out[n] = cur;
+    return n + 1;
+}
+// ranking: WIN above LOSE, then higher credibility, then more ticks, then newest date
+inline bool betterEntry(string* a, string* b) {
+    bool aw = a[2] == "WIN", bw = b[2] == "WIN";
+    if (aw != bw) return aw;
+    int ca = atoi(a[3].c_str()), cb = atoi(b[3].c_str()); if (ca != cb) return ca > cb;
+    int ta = atoi(a[4].c_str()), tb = atoi(b[4].c_str()); if (ta != tb) return ta > tb;
+    return a[8] > b[8];
+}
+
+class LeaderBoard {
+public:
+    // flights.txt: callsign type airline origin dest pax fuel sector runway priority arrivalTick
+    int loadFlights(const string& fn, Registration& r, SpaceGraph& g) {
+        ifstream in(fn.c_str());
+        if (!in) { cout << "[ATC Error] Cannot open " << fn << endl; return 0; }
+        string cs, type, air, org, dst, sec, rw; int pax, fuel, pri, arr, n = 0;
+        while (in >> cs >> type >> air >> org >> dst >> pax >> fuel >> sec >> rw >> pri >> arr) {
+            Flight* f = new Flight;
+            f->callsign = upper(cs); f->type = fixName(type); f->airline = fixName(air); f->origin = fixName(org); f->dest = fixName(dst);
+            f->pax = pax; f->fuel = fuel; f->sector = fixName(sec); f->runway = fixName(rw); f->priority = pri; f->arrivalTick = arr;
+            f->window = windowFor(pri);
+            int si = g.indexOf(f->sector), ri = g.indexOf(f->runway);
+            // validate: sector and runway must exist, priority 1..9, callsign unique
+            if (si < 0 || ri < 0 || !g.isRunway(ri) || g.isRunway(si) || pri < 1 || pri > 9 || fuel <= 0 || !r.addFlight(f)) {
+                cout << "[ATC Error] Skipping bad flight record " << cs << endl; delete f; continue;
+            }
+            n++;
+        }
+        return n;
+    }
+    // crew.txt: employeeID name role callsign
+    int loadCrew(const string& fn, Registration& r) {
+        ifstream in(fn.c_str());
+        if (!in) { cout << "[ATC Error] Cannot open " << fn << endl; return 0; }
+        string id, name, role, cs; int n = 0;
+        while (in >> id >> name >> role >> cs) { Crew* c = new Crew{ id, fixName(name), fixName(role), upper(cs), nullptr }; r.addCrew(c); n++; }
+        return n;
+    }
+    // airspace.txt: first line = sector count, then one name per line, then "a b weight" corridors
+    bool loadAirspace(const string& fn, SpaceGraph& g) {
+        ifstream in(fn.c_str()); int n;
+        if (!in || !(in >> n) || n < 2 || n > MAX_V) { cout << "[ATC Error] airspace.txt missing or corrupt." << endl; return false; }
+        string line; getline(in, line);
+        for (int i = 0; i < n; i++) { getline(in, line); if (!line.empty() && line[line.size() - 1] == '\r') line.erase(line.size() - 1); g.addSector(line); }
+        int a, b, w;
+        while (in >> a >> b >> w) {
+            if (a < 0 || b < 0 || a >= n || b >= n || a == b || w <= 0) { cout << "[ATC Error] Bad corridor skipped." << endl; continue; }
+            g.addCorridor(a, b, w);
+        }
+        return true;
+    }
+    // scenario.txt: tick type callsign aircraft airline sector runway pax fuel threat
+    int loadScenario(const string& fn, Event* ev, int maxN) {
+        ifstream in(fn.c_str());
+        if (!in) { cout << "[ATC Error] Cannot open " << fn << endl; return 0; }
+        int n = 0; Event e; e.used = false;
+        while (n < maxN && in >> e.tick >> e.type >> e.callsign >> e.aircraft >> e.airline >> e.sector >> e.runway >> e.pax >> e.fuel >> e.threat) ev[n++] = e;
+        return n;
+    }
+    // append one result line: id|CRO|result|credibility|ticks|crashes|hijacks|breaches|date
+    void saveResult(const string& cro, const string& result, int cred, int ticks, int crashes, int hijacks, int breaches) {
+        int lines = 0; string tmp;
+        { ifstream in("leaderboard.txt"); while (getline(in, tmp)) lines++; }
+        char buf[32]; time_t t = time(0); strftime(buf, 32, "%Y-%m-%d_%H:%M:%S", localtime(&t));
+        ofstream out("leaderboard.txt", ios::app);
+        out << lines + 1 << "|" << cro << "|" << result << "|" << cred << "|" << ticks << "|" << crashes << "|" << hijacks << "|" << breaches << "|" << buf << endl;
+        cout << "Result saved to leaderboard." << endl;
+    }
+    void displayLeaderboard() {
+        ifstream in("leaderboard.txt");
+        if (!in) { cout << "No results saved yet." << endl; return; }
+        static string rows[200][9]; int idx[200], n = 0; string line;
+        while (n < 200 && getline(in, line)) if (splitBar(line, rows[n], 9) == 9) { idx[n] = n; n++; }
+        for (int i = 1; i < n; i++) {       // insertion sort by the ranking rules (no std::sort)
+            int key = idx[i], j = i - 1;
+            while (j >= 0 && betterEntry(rows[key], rows[idx[j]])) { idx[j + 1] = idx[j]; j--; }
+            idx[j + 1] = key;
+        }
+        cout << "=============== LEADERBOARD ===============" << endl;
+        cout << "Rank | #|CRO|Result|Cred|Ticks|Crash|Hijack|Breach|Date" << endl;
+        for (int i = 0; i < n; i++) {
+            cout << i + 1 << " | ";
+            for (int c = 0; c < 9; c++) cout << rows[idx[i]][c] << (c < 8 ? "|" : "");
+            cout << endl;
         }
     }
 };
