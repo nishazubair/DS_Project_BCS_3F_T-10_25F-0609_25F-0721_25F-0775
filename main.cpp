@@ -1267,6 +1267,254 @@ class GameEngine {
         }
     }
 
+    // ---------- display ----------
+    void displayState() {
+        int sec = (tick - 1) * 30; int pend = 0;
+        for (Flight* f = reg.head; f; f = f->next) if (f->priority < 9 && !f->handled && !f->cleared) pend++;
+        for (int i = 0; i < 5; i++) if (cy[i].used && !cy[i].countered) pend++;
+        for (int i = 0; i < 8; i++) if (ms[i].used && !ms[i].found && !ms[i].expired) pend++;
+        cout << endl << "+==========================================================+" << endl;
+        cout << "| TICK " << tick << " / " << maxTicks << "  |  Time: " << (sec / 60 < 10 ? "0" : "") << sec / 60 << ":" << (sec % 60 < 10 ? "0" : "") << sec % 60 << "  |  Actions: " << actions << "/2" << endl;
+        cout << "+==========================================================+" << endl;
+        cout << "| Credibility: " << cred << "   Active Flights: " << reg.count << "   Pending Emergencies: " << pend << endl;
+        cout << "| RADAR" << endl;
+        for (Flight* f = reg.head; f; f = f->next) {
+            cout << "| [" << f->sector << "] " << f->callsign << " " << f->type << " -> " << f->runway << " fuel:" << f->fuel << " " << PRIO_NAME[f->priority];
+            if (f->priority < 9 && !f->handled && !f->cleared) cout << " (deadline " << left(f->arrivalTick, f->window) << ")";
+            if (f->cleared) cout << " CLEARED";
+            if (routeBlocked(f)) cout << " ROUTE BLOCKED";
+            if (f->fuel <= 3) cout << " LOW FUEL!";
+            cout << " Pilot: " << reg.pilotOf(f->callsign) << endl;
+        }
+        for (int i = 0; i < 5; i++) if (cy[i].used && !cy[i].countered) cout << "| CYBER ALERT: " << cy[i].group << " at " << cy[i].sector << " (deadline " << left(cy[i].start, cy[i].window) << ")" << (cy[i].cut ? " CORRIDOR DOWN" : "") << endl;
+        for (int i = 0; i < 8; i++) if (ms[i].used && !ms[i].found && !ms[i].expired) cout << "| MISSING: " << ms[i].name << " last seen " << ms[i].sector << " (deadline " << left(ms[i].start, ms[i].window) << ", needs cred " << ms[i].cred << ")" << endl;
+        cout << "+==========================================================+" << endl;
+    }
+    void displayPending() {
+        emerg.displayNormalQueue(); emerg.displayHeap();
+        for (int i = 0; i < 5; i++) if (cy[i].used && !cy[i].countered) cout << "Cyber alert #" << i + 1 << ": " << cy[i].group << " at " << cy[i].sector << endl;
+        for (int i = 0; i < 8; i++) if (ms[i].used && !ms[i].found && !ms[i].expired) cout << "Missing flight: " << ms[i].name << " (" << ms[i].sector << ")" << endl;
+    }
+
+    // ---------- player input helpers (every wrong input costs credibility, never crashes) ----------
+    Flight* askFlight() {
+        cout << "Callsign: "; string cs = upper(readWord());
+        Flight* f = reg.find(cs);
+        if (!f) wrong("Flight " + cs + " not found.");
+        return f;
+    }
+    int askRunway() {
+        cout << "Runway number (e.g. 12): "; int n = readInt();
+        int r = (n < 0 || n > 99) ? -1 : g.indexOf("Runway " + string(n < 10 ? "0" : "") + to_string(n));
+        if (r < 0) wrong("Runway does not exist.");
+        return r;
+    }
+    int askSector() {
+        g.listSectors(); cout << "Sector index: "; int s = readInt();
+        if (s < 0 || s >= g.getSectorCount()) { wrong("Invalid sector."); return -1; }
+        return s;
+    }
+
+    // ---------- the menu actions ----------
+    bool opRegisterAircraft() {                                               // [01]
+        cout << "Enter: callsign type airline origin destination (use _ for spaces)" << endl;
+        string cs = upper(readWord()), type = readWord(), air = readWord(), org = readWord(), dst = readWord();
+        cout << "Passengers: "; int pax = readInt(); cout << "Fuel (ticks): "; int fuel = readInt();
+        cout << "Current sector (use _ for spaces): "; string sec = fixName(readWord()); cout << "Runway: "; string rw = fixName(readWord());
+        if (pax < 0 || fuel <= 0) { wrong("Invalid passengers or fuel."); return false; }
+        if (rw.size() == 1) rw = "0" + rw;                                    // FIX: "9" becomes "09"
+        if (rw.size() <= 2) rw = "Runway " + rw;                              // allow typing just "12"
+        Flight* f = newFlight(cs, fixName(type), fixName(air), sec, rw, pax, fuel, 9, "");
+        if (!f) { wrong("Registration failed."); return false; }
+        f->origin = fixName(org); f->dest = fixName(dst);
+        cout << "Aircraft " << cs << " registered." << endl; hist.logCommand("REGISTER", cs, tick); return true;
+    }
+    bool opRegisterCrew() {                                                   // [02]
+        cout << "Enter: employeeID name role callsign (use _ for spaces)" << endl;
+        string id = readWord(), name = readWord(), role = readWord(), cs = upper(readWord());
+        if (!reg.find(cs)) { wrong("Callsign " + cs + " not active."); return false; }
+        reg.addCrew(new Crew{ id, fixName(name), fixName(role), cs, nullptr });
+        cout << "Crew member added." << endl; hist.logCommand("CREW", cs, tick); return true;
+    }
+    bool opSearch() {                                                         // [03] hash lookup, cross-checked in both trees
+        Flight* f = askFlight(); if (!f) return false;
+        reg.printFlight(f);
+        cout << "Hash: found | BST: " << (bst.search(f->callsign) ? "found" : "missing") << " | AVL: " << (avl.search(f->callsign) ? "found" : "missing") << endl;
+        return true;
+    }
+    void randomSectorAndRunway(int& s, int& r) {
+        int n = g.getSectorCount();
+        do { s = rnd(n); } while (g.isRunway(s) || g.nameOf(s) == "Restricted Zone");
+        do { r = rnd(n); } while (!g.isRunway(r));
+    }
+    bool opAddNormal() {                                                      // [04]
+        int s, r; randomSectorAndRunway(s, r);
+        static const char* types[3] = { "Airbus A320neo", "ATR 72", "Viking DHC-8" };
+        string cs = "BB-" + to_string(nextId++);
+        Flight* f = newFlight(cs, types[rnd(3)], "BlackBox", g.nameOf(s), g.nameOf(r), 60 + rnd(100), 10 + rnd(6), 9, "");
+        if (!f) return false;
+        cout << "Normal arrival " << cs << " added at " << f->sector << "." << endl; hist.logCommand("ADD_NORMAL", cs, tick); return true;
+    }
+    bool opAddEmergency() {                                                   // [05]
+        cout << "Priority (1 War, 2 Hijack, 5 Fuel, 6 Medical, 7 Weather, 8 Mechanical): "; int p = readInt();
+        if (p != 1 && p != 2 && (p < 5 || p > 8)) { wrong("Invalid emergency priority."); return false; }
+        int s, r; randomSectorAndRunway(s, r);
+        string cs = (p == 1 ? "NA-" : "BB-") + to_string(nextId++);
+        Flight* f = newFlight(cs, p == 1 ? "MiG-21" : "Airbus A320neo", p == 1 ? "NullAir" : "BlackBox", g.nameOf(s), g.nameOf(r), 100, 9, p, "Dangling Jet");
+        if (!f) return false;
+        cout << "Emergency " << PRIO_NAME[p] << " flight " << cs << " added at " << f->sector << "." << endl; hist.logCommand("ADD_EMERGENCY", cs, tick); return true;
+    }
+    // [06] literal manual rule: the normal queue is served first, the heap when the queue is empty
+    bool opProcessNext() {
+        Flight* f = nullptr; bool fromQueue = false;
+        if (!emerg.isEmptyNormal()) { f = emerg.frontNormal(); fromQueue = true; }
+        else if (!emerg.isEmptyHeap()) f = emerg.peekMin();
+        if (!f) { wrong("No pending arrivals."); return false; }
+        if (f->priority <= 2) { wrong(f->callsign + " is a threat: use Intercept (09)."); return false; }
+        int s = g.indexOf(f->sector), r = g.indexOf(f->runway);
+        if (f->priority >= 5 && f->priority <= 8 && f->runway != "Runway 09" && f->runway != "Runway 12") {
+            int er = route.nearestEmergencyRunway(s);                         // emergencies need runway 09 or 12
+            if (er >= 0) { r = er; f->runway = g.nameOf(er); }
+        }
+        Route rt = route.findFastestRoute(s, r);
+        if (rt.len < 2) { wrong(f->callsign + " cannot reach " + f->runway + "."); return false; }
+        if (fromQueue) emerg.dequeueNormal(); else emerg.extractMin();
+        f->cleared = true; storeRoute(f, rt);
+        cout << "CRO: \"" << f->callsign << ", cleared for landing " << f->runway << ", vector " << g.nameOf(rt.path[1]) << ".\"" << endl;
+        cout << f->callsign << ": \"Wilco.\"" << endl; hist.logCommand("PROCESS_LANDING", f->callsign, tick); return true;
+    }
+    // [07] Clear Flight for Runway: the player picks the runway; a path must exist
+    bool opClear() {
+        Flight* f = askFlight(); if (!f) return false;
+        int r = askRunway(); if (r < 0) return false;
+        if (f->priority == 2 && !f->handled) { wrong("Hijack on " + f->callsign + " must be intercepted first (09)."); return false; }
+        Route rt = route.findFastestRoute(g.indexOf(f->sector), r);
+        if (rt.len < 2) { wrong(f->callsign + " cannot reach " + g.nameOf(r) + "."); return false; }
+        Snap b = cap(f), ex[8]; int nex = 0, delta = 0;
+        if (f->priority == 1 && !f->handled) delta = resolveThreat(f, ex, nex);   // a war aircraft cleared out counts as handled
+        f->runway = g.nameOf(r); f->cleared = true; dispatch(f); storeRoute(f, rt);
+        cout << "CRO: \"" << f->callsign << ", cleared for landing " << f->runway << ", vector " << g.nameOf(rt.path[1]) << ".\"" << endl;
+        cout << f->callsign << ": \"Wilco, cleared " << f->runway << ", " << f->callsign << ".\"" << endl;
+        b.delta = delta; commitSnap(b, ex, nex); hist.logCommand("CLEAR " + f->runway, f->callsign, tick); return true;
+    }
+    // [08] Reroute: change the planned runway/route of a flight (also the way out of a blocked corridor)
+    bool opReroute() {
+        Flight* f = askFlight(); if (!f) return false;
+        int r = askRunway(); if (r < 0) return false;
+        Route rt = route.findFastestRoute(g.indexOf(f->sector), r);
+        if (rt.len < 2) { wrong(f->callsign + " cannot reach " + g.nameOf(r) + "."); return false; }
+        if (f->runway == g.nameOf(r) && !routeBlocked(f)) { wrong(f->callsign + " is already assigned to " + f->runway + "."); return false; }
+        Snap b = cap(f);
+        f->runway = g.nameOf(r); storeRoute(f, rt);                            // new plan from the flight's current sector
+        if (f->priority == 7 && !f->handled) { f->handled = true; resolved++; cout << "Weather diversion handled." << endl; }
+        cout << "CRO: \"Roger " << f->callsign << ", vector to " << f->runway << ".\"" << endl << f->callsign << ": \"Wilco.\"" << endl;
+        hist.pushSnapshot(b); hist.logCommand("REROUTE " + f->runway, f->callsign, tick); return true;
+    }
+    bool opIntercept() {                                                       // [09]
+        Flight* f = askFlight(); if (!f) return false;
+        if (f->priority > 2 || f->handled) { wrong(f->callsign + " is not an active war/hijack threat."); return false; }
+        Snap b = cap(f), ex[8]; int nex = 0; b.delta = resolveThreat(f, ex, nex);
+        commitSnap(b, ex, nex); hist.logCommand("INTERCEPT", f->callsign, tick); return true;
+    }
+    bool opEscalate() {                                                        // [10] raise urgency (lower number), deadline restarts
+        Flight* f = askFlight(); if (!f) return false;
+        if (f->priority < 6 || f->handled) { wrong(f->callsign + " cannot be escalated further."); return false; }
+        Snap b = cap(f);
+        f->priority--; f->window = windowFor(f->priority); f->arrivalTick = tick; dispatch(f);
+        cout << f->callsign << " priority raised to " << PRIO_NAME[f->priority] << "." << endl;
+        hist.pushSnapshot(b); hist.logCommand("ESCALATE", f->callsign, tick); return true;
+    }
+    bool opCounterCyber() {                                                    // [11]
+        int idx[5], n = 0;
+        for (int i = 0; i < 5; i++) if (cy[i].used && !cy[i].countered) idx[n++] = i;
+        if (n == 0) { wrong("No active cyber alert."); return false; }
+        for (int i = 0; i < n; i++) cout << "  [" << i + 1 << "] " << cy[idx[i]].group << " at " << cy[idx[i]].sector << endl;
+        cout << "Alert number: "; int k = readInt();
+        if (k < 1 || k > n) { wrong("Invalid alert number."); return false; }
+        int a = idx[k - 1]; Snap b = capCyber(a); b.delta = 15;
+        cy[a].countered = true; setCut(cy[a], false);                          // countering also restores a disabled corridor
+        cout << "CRO: \"Counter-cyber protocol engaged on " << cy[a].sector << ".\" Alert resolved." << endl;
+        resolved++; addCred(15); hist.pushSnapshot(b); hist.logCommand("COUNTER_CYBER", cy[a].group, tick); return true;
+    }
+    bool opUndo() { if (!applyGroup(true)) return false; hist.displayLastCommand(); return true; }   // [12]
+    bool opRedo() { return applyGroup(false); }                                                      // [25]
+    bool opBFS() { int s = askSector(); if (s < 0) return false; radar.bfsFrom(s); radar.withinHops(0, 2); return true; }   // [17]
+    bool opDFS() {                                                             // [18]
+        int s = askSector(); if (s < 0) return false;
+        radar.dfsFrom(s);
+        int a = g.indexOf("Alpha Tree"), r9 = g.indexOf("Runway 09"), rz = g.indexOf("Restricted Zone");
+        if (a >= 0 && r9 >= 0) cout << "Runway 09 reachable from Alpha Tree? " << (radar.isReachable(a, r9) ? "YES" : "NO") << endl;
+        for (int i = 0; i < 8; i++) if (ms[i].used && !ms[i].found && !ms[i].expired && rz >= 0) {
+            int si = g.indexOf(ms[i].sector);                                  // FIX: never pass -1 into the graph
+            if (si >= 0) cout << "Path from " << ms[i].name << " last sector (" << ms[i].sector << ") to Restricted Zone? " << (radar.isReachable(si, rz) ? "YES" : "NO") << endl;
+        }
+        return true;
+    }
+    bool opMissing() {                                                         // [19]
+        int idx[8], n = 0;
+        for (int i = 0; i < 8; i++) if (ms[i].used && !ms[i].found && !ms[i].expired) idx[n++] = i;
+        if (n == 0) { wrong("No missing flights to search for."); return false; }
+        for (int i = 0; i < n; i++) cout << "  [" << i + 1 << "] " << ms[idx[i]].name << " last seen " << ms[idx[i]].sector << " (needs cred " << ms[idx[i]].cred << ")" << endl;
+        cout << "Flight number: "; int k = readInt();
+        if (k < 1 || k > n) { wrong("Invalid selection."); return false; }
+        Missing& m = ms[idx[k - 1]];
+        if (cred < m.cred) { wrong("Credibility " + to_string(cred) + " is below required " + to_string(m.cred) + "."); return false; }
+        int si = g.indexOf(m.sector);
+        if (si < 0) { wrong("Unknown last known sector " + m.sector + "."); return false; }   // FIX: guard against index -1
+        cout << "Last known sector: " << m.sector << endl << "Running BFS from Control Tower..." << endl;
+        if (radar.searchMissingFlight(si)) {
+            m.found = true; foundCnt++; resolved++;
+            cout << "Flight " << m.name << " located." << endl;
+            if (m.sector == "Restricted Zone") cout << "ALARM: found inside the Restricted Zone - hijack-style alarm raised!" << endl;
+            addCred(20);
+        }
+        else cout << "No path found (corridor disabled?). Flight still missing." << endl;
+        hist.logCommand("SEARCH_MISSING", m.name, tick); return true;
+    }
+    bool opRoute() {                                                           // [20] Dijkstra on demand
+        cout << "Source sector:" << endl; int s = askSector(); if (s < 0) return false;
+        int r = askRunway(); if (r < 0) return false;
+        route.printRoute(route.findFastestRoute(s, r));
+        int ne = route.nearestEmergencyRunway(s);
+        if (ne >= 0) { cout << "Nearest emergency runway from here: " << g.nameOf(ne) << endl; route.printRoute(route.findFastestRoute(s, ne)); }
+        hist.logCommand("ROUTE", g.nameOf(s), tick); return true;
+    }
+    bool opMST() { mst.computeMST(); mst.displayMST(); mst.verifyConnectivity(); hist.logCommand("MST", "-", tick); return true; }   // [21]
+    void opCompare() {                                                         // [22] Module 5 demo: sorted input into BST and AVL
+        BSTflight tb; AVLflight ta; Flight d[15];
+        for (int i = 0; i < 15; i++) { d[i].callsign = string("AA-") + (i + 1 < 10 ? "0" : "") + to_string(i + 1); tb.insert(&d[i]); ta.insert(&d[i]); }
+        cout << "15 sorted callsigns (AA-01..AA-15): BST height = " << tb.height() << " | AVL height = " << ta.height() << endl;
+        cout << "Live trees now: BST height = " << bst.height() << " | AVL height = " << avl.height() << endl;
+    }
+    bool act(int c) {
+        switch (c) {
+        case 1: return opRegisterAircraft();
+        case 2: return opRegisterCrew();
+        case 3: return opSearch();
+        case 4: return opAddNormal();
+        case 5: return opAddEmergency();
+        case 6: return opProcessNext();
+        case 7: return opClear();
+        case 8: return opReroute();
+        case 9: return opIntercept();
+        case 10: return opEscalate();
+        case 11: return opCounterCyber();
+        case 12: return opUndo();
+        case 13: displayPending(); return true;
+        case 14: reg.displayAllCrew(); return true;
+        case 15: reg.displayAllFlights(); reg.displayStats(); cout << "Manifest (BST in-order):" << endl; bst.inorderTraversal(); return true;
+        case 16: g.displayAdjacencyList(); g.displayAdjacencyMatrix(); return true;
+        case 17: return opBFS();
+        case 18: return opDFS();
+        case 19: return opMissing();
+        case 20: return opRoute();
+        case 21: return opMST();
+        case 22: opCompare(); return true;
+        case 25: return opRedo();
+        }
+        return false;
+    }
+
 public:
     GameEngine() : radar(g), route(g), mst(g) {
         nev = 0; tick = 1; maxTicks = 30; cred = 100; actions = 2; nextId = 950;
