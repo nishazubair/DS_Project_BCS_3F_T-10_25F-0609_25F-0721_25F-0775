@@ -1515,6 +1515,51 @@ class GameEngine {
         return false;
     }
 
+    // ---------- startup ----------
+    string askName() {
+        string n, junk; getline(cin, junk);            // discard the rest of the main-menu line
+        while (true) {
+            cout << "Enter CRO name (no spaces - use _ or . instead of a space): ";
+            if (!getline(cin, n)) exit(0);
+            if (!n.empty() && n[n.size() - 1] == '\r') n.erase(n.size() - 1);
+            if (n.empty()) { cout << "[ATC Error] Name cannot be empty." << endl; continue; }
+            if (n.find(' ') != string::npos) { cout << "[ATC Error] Please use _ or . instead of spaces." << endl; continue; }
+            if (n.find('|') != string::npos) { cout << "[ATC Error] The character | is not allowed in a name." << endl; continue; }   // FIX: '|' separates leaderboard fields
+            return n;
+        }
+    }
+    // FIX: keep exactly ONE "Last CRO to play:" line in about.txt instead of appending a new one every game
+    void updateAbout() {
+        string keep, line;
+        {
+            ifstream a("about.txt"); if (!a) return;
+            while (getline(a, line)) if (line.compare(0, 17, "Last CRO to play:") != 0) keep += line + "\n";
+        }
+        ofstream o("about.txt");
+        o << keep << "Last CRO to play: " << cro << endl;
+    }
+    void loadRules() {                                 // rules.txt: first line "maxTicks startCredibility", rest is text
+        ifstream in("rules.txt"); int t = 0, c = 0;
+        if (!(in >> t >> c) || t <= 0 || c <= 0) { t = 30; c = 100; cout << "[ATC Error] rules.txt missing or corrupt - using defaults (30 ticks, 100 credibility)." << endl; }
+        else printFile("rules.txt", 1);
+        maxTicks = t; cred = c;
+        cout << "Maximum ticks: " << maxTicks << " | Starting credibility: " << cred << endl;
+    }
+    void shuffleScenario() {      // randomise WHEN events happen (swap tick slots); all WAR aircraft share one tick (furball)
+        for (int i = nev - 1; i > 0; i--) { int j = rnd(i + 1); int t = ev[i].tick; ev[i].tick = ev[j].tick; ev[j].tick = t; }
+        int wt = -1;
+        for (int i = 0; i < nev; i++) if (ev[i].type == "WAR") { if (wt < 0) wt = ev[i].tick; else ev[i].tick = wt; }
+    }
+    void endScreen() {
+        cout << endl; box(won ? "                    YOU WIN" : "                    YOU LOSE");
+        cout << "  CRO: " << cro << endl << "  Final Credibility: " << cred << endl << "  Ticks Used: " << tick << endl << "  Flights Landed Safely: " << landed << endl;
+        cout << "  Emergencies Resolved: " << resolved << endl << "  Crashes: " << crashes << "  Hijacks: " << hijacks << "  Breaches: " << breaches << endl;
+        cout << "  Missing Found: " << foundCnt << "  War Countered: " << warCnt << endl;
+        if (!won) cout << "  Failure cause: " << cause << endl;
+        hist.displayHistory(5);
+        lb.saveResult(cro, won ? "WIN" : "LOSE", cred, tick, crashes, hijacks, breaches);
+    }
+
 public:
     GameEngine() : radar(g), route(g), mst(g) {
         nev = 0; tick = 1; maxTicks = 30; cred = 100; actions = 2; nextId = 950;
@@ -1522,23 +1567,62 @@ public:
         for (int i = 0; i < 5; i++) cy[i].used = false;
         for (int i = 0; i < 8; i++) ms[i].used = false;
     }
+    // the main game loop
+    void play() {
+        cro = askName();
+        loadRules();
+        updateAbout();                                                                                // keeps a single "Last CRO" line
+        if (!lb.loadAirspace("airspace.txt", g)) return;
+        lb.loadFlights("flights.txt", reg, g); lb.loadCrew("crew.txt", reg);
+        nev = lb.loadScenario("scenario.txt", ev, 60); shuffleScenario();
+        for (Flight* f = reg.head; f; f = f->next) { bst.insert(f); avl.insert(f); dispatch(f); planRoute(f); }
+        cout << "Loading scenario... " << reg.count << " flights active. " << maxTicks << " ticks to survive." << endl;
+        while (!over) {
+            for (int i = 0; i < nev; i++) if (!ev[i].used && ev[i].tick == tick) spawnEvent(ev[i]);   // 1) events of this tick
+            actions = 2;                                                                              // 2 fresh actions BEFORE the screen is drawn
+            displayState(); printFile("gamemenu.txt");                                                // 2) show the radar + menu
+            bool endTurn = false;
+            while (!endTurn && !over) {                                                               // 3) player turn (2 actions)
+                cout << "Choice: "; int c = readInt();
+                if (c < 1 || c > 25) { wrong("Invalid menu choice."); continue; }
+                if (c == 23) { cout << "[End Turn - advancing to next tick]" << endl; endTurn = true; continue; }
+                if (c == 24) { lose("Player exited to main menu"); continue; }
+                bool freeAct = (c == 13 || c == 14 || c == 15 || c == 16 || c == 22);                 // looking is free
+                int cost = freeAct ? 0 : 1;
+                if (!freeAct && towerDegraded() && (c == 6 || c == 7 || c == 8 || c == 20)) cost = 2; // degraded tower: routing costs 2
+                if (cost > actions) { cout << "[ATC Error] Not enough actions left this turn (need " << cost << ")." << endl; continue; }
+                if (act(c) && cost > 0) { actions -= cost; cout << "(Actions left: " << actions << ")" << endl; }
+                if (actions <= 0) endTurn = true;
+            }
+            if (over) break;
+            advance();                                                                                // 4) the world moves
+            if (over) break;
+            if (tick >= maxTicks) { won = true; break; }                                              // 5) survived every tick
+            tick++;
+        }
+        endScreen();
+    }
 };
 
-// BST vs AVL height test: 15 callsigns inserted in sorted order
-int main() {
-    BSTflight tb;        // plain BST
-    AVLflight ta;        // self-balancing AVL
-    Flight d[15];        // 15 dummy flights (the trees only store pointers to these)
-
-    for (int i = 0; i < 15; i++) {
-        // Zero-padded names: AA-01 ... AA-15
-        // (padding matters: without it "AA-10" would sort before "AA-2" as text)
-        d[i].callsign = string("AA-") + (i + 1 < 10 ? "0" : "") + to_string(i + 1);
-        tb.insert(&d[i]);
-        ta.insert(&d[i]);
+// =====================================================================
+//  PERSON 3 | Main menu (entry point)
+//  Optional: pass a number on the command line to get a repeatable game
+//  (same random seed), e.g.  ./mayday 42
+// =====================================================================
+int main(int argc, char** argv) {
+    seedValue = (argc > 1) ? (unsigned long)atol(argv[1]) : (unsigned long)time(0);
+    while (true) {
+        cout << endl << "======= MayDay-404 =======" << endl << "======= MAIN MENU =======" << endl;
+        cout << "[1] New Game" << endl << "[2] View Leader Board" << endl << "[3] About" << endl << "[4] Rules" << endl << "[5] Exit" << endl;
+        cout << "==========================" << endl << "Choice: ";
+        int c = readInt();
+        if (c == 1) { GameEngine ge; ge.play(); }
+        else if (c == 2) { LeaderBoard lb; lb.displayLeaderboard(); }
+        else if (c == 3) printFile("about.txt");
+        else if (c == 4) printFile("rules.txt", 1);
+        else if (c == 5) { cout << "Thank you for playing MayDay-404!" << endl; break; }
+        else cout << "[ATC Error] Invalid menu choice." << endl;
     }
-
-    cout << "BST height = " << tb.height() << endl;
-    cout << "AVL height = " << ta.height() << endl;
     return 0;
 }
+// --------------- END OF PERSON 3 ---------------
