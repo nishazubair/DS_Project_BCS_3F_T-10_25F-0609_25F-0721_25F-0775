@@ -1010,6 +1010,213 @@ public:
 };
 
 
+
+// =====================================================================
+//  PERSON 3 | MODULE 10 : GameEngine
+//  Ties every module into the game loop. One TICK = one turn = 30 s.
+//  Each turn the player gets 2 actions; the world then advances by itself:
+//      fuel burn -> flights move / land / crash -> cyber and missing-flight
+//      timers -> next tick (new events spawn from scenario.txt).
+// =====================================================================
+struct Cyber { bool used, countered, cut, breached; string group, sector; int start, window, ea, eb, ew; };
+struct Missing { bool used, found, expired; string name, sector; int window, cred, start; };
+
+class GameEngine {
+    // ---- the modules the engine owns ----
+    Registration reg; EmergencyLanding emerg; CommandHistory hist; BSTflight bst; AVLflight avl;
+    SpaceGraph g; RadarSweep radar; RouteFinder route; RadarMST mst; LeaderBoard lb;
+    Event ev[60]; int nev; Cyber cy[5]; Missing ms[8];
+    string cro, cause;
+    int tick, maxTicks, cred, actions, nextId, landed, resolved, crashes, hijacks, breaches, foundCnt, warCnt;
+    bool over, won;
+
+    // ---------- basic helpers ----------
+    void lose(const string& why) { if (!over) { over = true; won = false; cause = why; } }
+    void addCred(int n) {
+        cred += n; if (cred > 200) cred = 200;                      // credibility is capped at 200
+        cout << "Credibility " << (n >= 0 ? "+" : "") << n << " -> " << cred << endl;
+        if (cred <= 0) { cred = 0; lose("Credibility reached zero"); }
+    }
+    bool cyberOn() { for (int i = 0; i < 5; i++) if (cy[i].used && !cy[i].countered) return true; return false; }
+    bool towerDegraded() { for (int i = 0; i < 5; i++) if (cy[i].used && !cy[i].countered && tick - cy[i].start >= cy[i].window) return true; return false; }
+    // wrong command: -5 credibility, -10 while a cyber alert is active
+    void wrong(const string& why) { cout << "[ATC Error] " << why << endl; addCred(cyberOn() ? -10 : -5); }
+    void box(const string& a, const string& b = "", const string& c = "", const string& d = "") {
+        cout << "+==========================================================+" << endl << "| " << a << endl;
+        if (b != "") cout << "| " << b << endl;
+        if (c != "") cout << "| " << c << endl;
+        if (d != "") cout << "| " << d << endl;
+        cout << "+==========================================================+" << endl;
+    }
+    // put a flight in the normal queue or the emergency heap (not if it is already cleared)
+    void dispatch(Flight* f) {
+        emerg.remove(f);
+        if (f->cleared) return;
+        if (f->priority == 9) emerg.enqueueNormal(f); else emerg.insertEmergency(f);
+    }
+    void removeAll(Flight* f) {      // remove from queue/heap, BST, AVL, list and hash table
+        string cs = f->callsign;
+        emerg.remove(f); bst.remove(cs); avl.remove(cs); reg.removeFlight(cs);
+    }
+    int left(int start, int window) { return window - (tick - start); }
+
+    // ---------- planned routes (Dijkstra is used only here, never every tick) ----------
+    void storeRoute(Flight* f, const Route& r) {
+        f->routeLen = r.len; f->routePos = 0;
+        for (int i = 0; i < r.len; i++) f->route[i] = r.path[i];
+    }
+    // plan from the flight's current sector to its assigned runway; false if no path exists
+    bool planRoute(Flight* f) {
+        int s = g.indexOf(f->sector), d = g.indexOf(f->runway);
+        Route r = route.findFastestRoute(s, d);
+        if (r.len < 2) { f->routeLen = f->routePos = 0; return false; }
+        storeRoute(f, r); return true;
+    }
+    // true when the next corridor of the flight's plan has been disabled
+    bool routeBlocked(Flight* f) {
+        if (f->wait > 0 || f->routeLen < 2 || f->routePos >= f->routeLen - 1) return false;
+        return g.getWeight(f->route[f->routePos], f->route[f->routePos + 1]) <= 0;
+    }
+
+    // create a flight and register it in every structure
+    Flight* newFlight(const string& cs, const string& type, const string& airline, const string& sector, const string& runway, int pax, int fuel, int prio, const string& threat) {
+        int s = g.indexOf(sector), r = g.indexOf(runway);
+        if (s < 0 || r < 0 || !g.isRunway(r) || g.isRunway(s)) { cout << "[ATC Error] Bad sector/runway for " << cs << endl; return nullptr; }
+        Flight* f = new Flight;
+        f->callsign = cs; f->type = type; f->airline = airline; f->origin = "Unknown"; f->dest = "BitLand"; f->threat = threat;
+        f->sector = sector; f->runway = runway; f->pax = pax; f->fuel = fuel; f->priority = prio; f->arrivalTick = tick; f->window = windowFor(prio);
+        if (!reg.addFlight(f)) { cout << "[ATC Error] Duplicate callsign or registry full: " << cs << endl; delete f; return nullptr; }
+        bst.insert(f); avl.insert(f); dispatch(f);
+        planRoute(f);
+        return f;
+    }
+
+    // ---------- snapshots for undo / redo ----------
+    Snap cap(Flight* f) {
+        Snap s; s.kind = 0; s.alertIdx = 0; s.delta = 0; s.chain = 0; s.callsign = f->callsign; s.runway = f->runway; s.sector = f->sector;
+        s.priority = f->priority; s.window = f->window; s.arrival = f->arrivalTick; s.cleared = f->cleared; s.handled = f->handled; s.cut = false;
+        return s;
+    }
+    Snap capCyber(int i) {
+        Snap s; s.kind = 1; s.alertIdx = i; s.delta = 0; s.chain = 0; s.priority = s.window = s.arrival = 0; s.cleared = false;
+        s.handled = cy[i].countered; s.cut = cy[i].cut; return s;
+    }
+    void setCut(Cyber& c, bool want) {    // cut or restore the corridor of a cyber alert
+        if (want && !c.cut) { c.ew = g.getWeight(c.ea, c.eb); if (c.ew > 0) g.removeCorridor(c.ea, c.eb); c.cut = true; }
+        else if (!want && c.cut) { if (c.ew > 0) g.addCorridor(c.ea, c.eb, c.ew); c.cut = false; }
+    }
+    // apply one saved snapshot and store the CURRENT state on the opposite stack.
+    // FIX: returns false (silently) when the flight no longer exists, so the caller can
+    //      treat it as a wrong command instead of a successful action.
+    bool restore(Snap s, bool isUndo) {
+        Snap cur;
+        if (s.kind == 0) {
+            Flight* f = reg.find(s.callsign);
+            if (!f) return false;                                      // flight already landed / crashed
+            cur = cap(f);
+            // the sector is NOT restored: the flight keeps flying while the player undoes
+            f->runway = s.runway; f->priority = s.priority; f->window = s.window; f->arrivalTick = s.arrival; f->cleared = s.cleared; f->handled = s.handled;
+            dispatch(f); planRoute(f);
+        }
+        else {
+            cur = capCyber(s.alertIdx);
+            cy[s.alertIdx].countered = s.handled; setCut(cy[s.alertIdx], s.cut);
+        }
+        cur.delta = s.delta; cur.chain = s.chain;
+        if (isUndo) hist.pushRedoOnly(cur); else hist.pushUndoOnly(cur);
+        if (s.delta) addCred(isUndo ? -s.delta : s.delta);
+        cout << (isUndo ? "Undo done for " : "Redo done for ") << (s.kind == 0 ? s.callsign : "cyber alert") << endl;
+        return true;
+    }
+    // undo or redo one whole command (a command may consist of several snapshots)
+    // FIX: if nothing could be restored this is ONE wrong command (-5 / -10, no action charged)
+    bool applyGroup(bool isUndo) {
+        Snap s;
+        if (!(isUndo ? hist.undo(s) : hist.redo(s))) { wrong(isUndo ? "Nothing to undo." : "Nothing to redo."); return false; }
+        Snap ex[8]; int n = s.chain > 8 ? 8 : s.chain;
+        for (int i = 0; i < n; i++) if (!(isUndo ? hist.undo(ex[i]) : hist.redo(ex[i]))) { n = i; break; }
+        bool any = false;
+        for (int i = n - 1; i >= 0; i--) if (restore(ex[i], isUndo)) any = true;   // members first, so the main snapshot ends on top
+        if (restore(s, isUndo)) any = true;
+        if (!any) { wrong(s.callsign + " is no longer active; nothing to restore."); return false; }
+        return true;
+    }
+    // push the undo snapshots of one command: group members first, main snapshot last
+    void commitSnap(Snap b, Snap* ex, int nex) {
+        for (int i = 0; i < nex; i++) hist.pushUndoOnly(ex[i]);
+        b.chain = nex; hist.pushSnapshot(b);
+    }
+
+    // war / hijack handled: pay credibility, the aircraft returns to the normal flow.
+    // ONE intercept clears every hostile in the same sector (manual); extras are saved in ex[] for undo.
+    int resolveThreat(Flight* f, Snap* ex, int& nex) {
+        int delta = (f->priority == 1) ? 30 : 20;
+        if (f->priority == 1) {
+            warCnt++; cout << "CRO: \"Bandit " << f->callsign << " intercepted, interceptors engaged.\"" << endl;
+            for (Flight* o = reg.head; o; o = o->next)
+                if (o != f && o->priority == 1 && !o->handled && o->sector == f->sector && nex < 8) {
+                    ex[nex++] = cap(o);
+                    o->handled = true; o->priority = 9; o->window = windowFor(9); resolved++; dispatch(o);
+                    cout << "Same sector: bandit " << o->callsign << " intercepted as well." << endl;
+                }
+        }
+        else cout << "Intercept team dispatched. HIJACK on " << f->callsign << " countered." << endl;
+        f->handled = true; f->priority = 9; f->window = windowFor(9); resolved++;
+        dispatch(f); addCred(delta);
+        return delta;
+    }
+
+    // ---------- automatic spawn from scenario.txt ----------
+    void spawnEvent(Event& e) {
+        e.used = true;
+        if (e.type == "CYBER") {
+            int k = 0; while (k < 5 && cy[k].used) k++;
+            if (k == 5) return;
+            // candidate corridors: both ends are sectors (no runway, not the Restricted Zone)
+            int ca[40], cb[40], nc = 0, n = g.getSectorCount(), rz = g.indexOf("Restricted Zone");
+            for (int i = 0; i < n; i++) for (int j = i + 1; j < n; j++)
+                if (g.getWeight(i, j) > 0 && !g.isRunway(i) && !g.isRunway(j) && i != rz && j != rz && nc < 40) { ca[nc] = i; cb[nc] = j; nc++; }
+            Cyber& c = cy[k];
+            c.used = true; c.countered = c.cut = c.breached = false; c.group = fixName(e.callsign); c.sector = fixName(e.sector); c.start = tick;
+            c.window = c.group == "Leak Air" ? 3 : (c.group == "Crack Heap" ? 1 : 2);
+            if (nc > 0) { int p = rnd(nc); c.ea = ca[p]; c.eb = cb[p]; }
+            else { c.ea = c.eb = 0; }
+            c.ew = 0;
+            box("*** CYBER ALERT ***", "Radar relay (" + c.sector + ") reports intrusion by " + c.group + ".", "PRIORITY: CYBER (Level 3)  WINDOW: " + to_string(c.window) + " ticks", "If not countered: 1 corridor disabled, then tower degraded.");
+            return;
+        }
+        if (e.type == "MISSING") {
+            int k = 0; while (k < 8 && ms[k].used) k++;
+            if (k == 8) return;
+            // FIX: the last known sector must exist, otherwise later searches would index outside the graph
+            if (g.indexOf(fixName(e.sector)) < 0) { cout << "[ATC Error] Missing-flight event has an unknown sector: " << e.sector << endl; return; }
+            Missing& m = ms[k]; m.used = true; m.found = m.expired = false; m.name = upper(e.callsign); m.sector = fixName(e.sector); m.window = e.pax; m.cred = e.fuel; m.start = tick;
+            box("*** MISSING FLIGHT (SQUAWK 7600) ***", m.name + " lost radar contact over " + m.sector + ".", "BFS search window: " + to_string(m.window) + " ticks.", "Credibility threshold: " + to_string(m.cred) + " (current: " + to_string(cred) + ")");
+            return;
+        }
+        int p = e.type == "WAR" ? 1 : e.type == "HIJACK" ? 2 : e.type == "FUEL" ? 5 : e.type == "MEDICAL" ? 6 : e.type == "WEATHER" ? 7 : e.type == "MECH" ? 8 : e.type == "NORMAL" ? 9 : 0;
+        if (!p) { cout << "[ATC Error] Unknown scenario event " << e.type << endl; return; }
+        Flight* f = newFlight(upper(e.callsign), fixName(e.aircraft), fixName(e.airline), fixName(e.sector), fixName(e.runway), e.pax, e.fuel, p, fixName(e.threat));
+        if (!f) return;
+        string w = to_string(f->window) + " ticks";
+        if (p == 9) cout << "[New arrival] " << f->callsign << " enters BitLand airspace at " << f->sector << "." << endl;
+        else if (p == 1) {
+            box("*** CHECK SIX - WAR EVENT ***", f->callsign + ": \"Check six, bandit on your tail.\"", "THREAT: " + f->airline + " hostile  LOCATION: " + f->sector, "PRIORITY: WAR (Level 1)  WINDOW: " + w);
+            for (Flight* o = reg.head; o; o = o->next) if (o != f && o->priority == 1 && !o->handled && o->sector == f->sector) { cout << "CRO: \"Furball, furball - multiple bandits in " << f->sector << "!\"" << endl; break; }
+        }
+        else if (p == 2) box("*** MAYDAY MAYDAY MAYDAY ***", f->callsign + ": \"Suspected hijack, squawking 7500. Request assistance.\"", "THREAT: " + f->threat, "PRIORITY: HIJACK (Level 2)  WINDOW: " + w);
+        else box((p == 6 || p == 8) ? "*** MAYDAY MAYDAY MAYDAY ***" : "*** PAN-PAN PAN-PAN PAN-PAN ***", f->callsign + " (" + f->type + ") declares " + PRIO_NAME[p] + " emergency.", string("PRIORITY: ") + PRIO_NAME[p] + " (Level " + to_string(p) + ")  WINDOW: " + w);
+    }
+
+public:
+    GameEngine() : radar(g), route(g), mst(g) {
+        nev = 0; tick = 1; maxTicks = 30; cred = 100; actions = 2; nextId = 950;
+        landed = resolved = crashes = hijacks = breaches = foundCnt = warCnt = 0; over = won = false;
+        for (int i = 0; i < 5; i++) cy[i].used = false;
+        for (int i = 0; i < 8; i++) ms[i].used = false;
+    }
+};
+
 // BST vs AVL height test: 15 callsigns inserted in sorted order
 int main() {
     BSTflight tb;        // plain BST
