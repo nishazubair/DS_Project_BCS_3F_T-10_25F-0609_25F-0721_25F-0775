@@ -1,5 +1,5 @@
 # MayDay-404 - Real-Time Console ATC Simulator
-CL2001 Data Structures, BCS-3, Fall 2026
+CL2001 Data Structures, BCS-3F, Fall 2026
 
 A console air-traffic-control game. You are the Chief Routing Officer (CRO) of
 BlackBox Airline: land flights, intercept hijacks and war aircraft, counter
