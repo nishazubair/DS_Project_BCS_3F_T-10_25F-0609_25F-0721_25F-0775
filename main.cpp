@@ -1208,6 +1208,65 @@ class GameEngine {
         else box((p == 6 || p == 8) ? "*** MAYDAY MAYDAY MAYDAY ***" : "*** PAN-PAN PAN-PAN PAN-PAN ***", f->callsign + " (" + f->type + ") declares " + PRIO_NAME[p] + " emergency.", string("PRIORITY: ") + PRIO_NAME[p] + " (Level " + to_string(p) + ")  WINDOW: " + w);
     }
 
+    // ---------- automatic simulation of one tick ----------
+    void crash(Flight* f, const string& why) {
+        cout << "*** SQUAWK 7700 *** " << f->callsign << " CRASHED (" << why << ")." << endl;
+        hist.logCommand("CRASH", f->callsign, tick);
+        string cs = f->callsign; removeAll(f);
+        crashes++; addCred(-50); lose("Crash: " + cs + " (" + why + ")");
+    }
+    void landFlight(Flight* f) {
+        string cs = f->callsign; int pr = f->priority; string rw = f->runway;
+        cout << cs << " landed safely on " << rw << "." << endl;
+        hist.logCommand("LANDED", cs, tick);
+        removeAll(f); landed++; addCred(2);
+        if (pr >= 5 && pr <= 8) {
+            resolved++;
+            if (rw == "Runway 04" || rw == "Runway 17") { cout << "Emergency landed on a non-emergency runway!" << endl; addCred(-10); }
+        }
+    }
+    // one step along the PLANNED route. A disabled corridor stops the flight until the player reroutes.
+    void move(Flight* f) {
+        if (f->wait > 0) { f->wait--; return; }                    // still travelling along a long corridor
+        if (f->routeLen < 2 || f->routePos >= f->routeLen - 1) { cout << "  " << f->callsign << " has no planned route to " << f->runway << " (holding). Use Reroute (08)." << endl; return; }
+        int s = f->route[f->routePos], nx = f->route[f->routePos + 1], w = g.getWeight(s, nx);
+        if (w <= 0) { cout << "  " << f->callsign << " BLOCKED: corridor " << g.nameOf(s) << " -> " << g.nameOf(nx) << " is disabled (holding). Reroute (08) or counter the attack." << endl; return; }
+        if (g.isRunway(nx)) {
+            if (!f->cleared) { cout << "  " << f->callsign << " in holding pattern over " << f->sector << " (not cleared)." << endl; return; }
+            landFlight(f); return;
+        }
+        cout << "  " << f->callsign << " traversed " << f->sector << " -> " << g.nameOf(nx) << " (" << w << " ticks)." << endl;
+        f->wait = w - 1; f->sector = g.nameOf(nx); f->routePos++;
+    }
+    void step(Flight* f) {
+        if (f->fuel <= 0) { crash(f, "out of fuel"); return; }
+        int lf = left(f->arrivalTick, f->window);
+        if (f->priority < 9 && !f->handled && !f->cleared && lf <= 1) {   // emergency deadline reached
+            if (f->priority == 1) { breaches++; lose("War failure: " + f->callsign + " not countered"); return; }
+            if (f->priority == 2) { hijacks++; lose("Hijack: " + f->callsign + " not intercepted"); return; }
+            if (f->priority == 6) { cout << "Passenger casualty on " << f->callsign << "!" << endl; addCred(-20); f->handled = true; }
+            else { crash(f, string(PRIO_NAME[f->priority]) + " deadline expired"); return; }
+        }
+        move(f);
+    }
+    void advance() {
+        cout << endl << "Simulation advance:" << endl;
+        reg.updateAllFlights();                                        // fuel burn
+        Flight* f = reg.head;
+        while (f && !over) { Flight* nx = f->next; step(f); f = nx; }  // nx saved first: step() may delete f
+        for (int i = 0; i < 5 && !over; i++) {                         // cyber alert timers
+            Cyber& c = cy[i]; if (!c.used || c.countered) continue;
+            int age = tick - c.start;
+            if (age + 1 >= c.window && !c.cut) { setCut(c, true); cout << "CYBER: corridor " << g.nameOf(c.ea) << " <-> " << g.nameOf(c.eb) << " DISABLED." << endl; addCred(-15); }
+            if (age >= c.window) cout << "CYBER: Control Tower degraded - routing now costs 2 actions." << endl;
+            if (age + 1 >= c.window + 3 && !c.breached) { c.breached = true; breaches++; lose("Cyber breach by " + c.group); }
+        }
+        for (int i = 0; i < 8 && !over; i++) {                         // missing-flight timers
+            Missing& m = ms[i];
+            if (m.used && !m.found && !m.expired && left(m.start, m.window) <= 1) { m.expired = true; hijacks++; lose("Missing flight " + m.name + " breached Restricted Zone (hijack alarm)"); }
+        }
+    }
+
 public:
     GameEngine() : radar(g), route(g), mst(g) {
         nev = 0; tick = 1; maxTicks = 30; cred = 100; actions = 2; nextId = 950;
