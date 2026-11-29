@@ -313,7 +313,7 @@ public:
 
     void displayStats() {
         cout << "Hash table: load factor " << (double)count / HASH_SIZE
-             << ", collisions " << collisions << ", longest probe " << longest << endl;
+            << ", collisions " << collisions << ", longest probe " << longest << endl;
     }
 };
 
@@ -349,7 +349,7 @@ public:
         cout << "Emergency heap (" << hp.size() << "), index 0 is dispatched next:" << endl;
         for (int i = 0; i < hp.size(); i++)
             cout << "  [" << i << "] " << hp.at(i)->callsign << " " << PRIO_NAME[hp.at(i)->priority]
-                 << " (arrived tick " << hp.at(i)->arrivalTick << ")" << endl;
+            << " (arrived tick " << hp.at(i)->arrivalTick << ")" << endl;
     }
 };
 
@@ -438,7 +438,7 @@ protected:   // protected so the AVL class (Module 5) can use these later
     // Called after every insert/delete on the way back up.
     // Plain BST: only refresh the height.
     // "virtual" lets AVL replace this with a version that also balances.
-    virtual TNode* fix(TNode* n) { 
+    virtual TNode* fix(TNode* n) {
         upd(n);
         return n;
     }      // BST: only refresh the height
@@ -661,52 +661,103 @@ protected:
 };
 
 
-// =====================================================================
-//  PERSON 2 | MODULE 6 : SpaceGraph
+// MODULE 6 : SpaceGraph
 //  The airspace. Sectors (and runways) are VERTICES, corridors are
 //  undirected EDGES whose weight is the travel time in ticks.
 //  Stored twice: adjacency list (fast neighbour walk for BFS/DFS) and
 //  adjacency matrix (fast weight lookup for Dijkstra / Kruskal).
 //  Both are always kept in sync, also when a cyber attack cuts a corridor.
-// =====================================================================
+
 
 class SpaceGraph {
 public:
     struct Edge { int to, w; Edge* next; };
 private:
-    string names[MAX_V]; Edge* adj[MAX_V]; int** mat; int n;
+    string names[MAX_V];
+    Edge* adj[MAX_V];
+    int** mat;
+    int n;
+
     void dropEdge(int a, int b) {       // delete the edge a->b from a's list
-        Edge* p = nullptr, * c = adj[a];
-        while (c && c->to != b) { p = c; c = c->next; }
-        if (!c) return;
-        if (p) p->next = c->next; else adj[a] = c->next;
+        Edge* p = nullptr;
+        Edge* c = adj[a];
+
+        while (c && c->to != b) {
+            p = c;
+            c = c->next;
+        }
+
+        if (!c)
+            return;
+
+        if (p)
+            p->next = c->next;
+        else
+            adj[a] = c->next;
+
         delete c;
     }
+
 public:
     SpaceGraph() {
-        n = 0; mat = new int* [MAX_V];
-        for (int i = 0; i < MAX_V; i++) { mat[i] = new int[MAX_V](); adj[i] = nullptr; }
+        n = 0;
+        mat = new int* [MAX_V];
+
+        for (int i = 0; i < MAX_V; i++) {
+            mat[i] = new int[MAX_V]();
+            adj[i] = nullptr;
+        }
     }
+
     ~SpaceGraph() {
-        for (int i = 0; i < MAX_V; i++) { while (adj[i]) { Edge* e = adj[i]; adj[i] = e->next; delete e; } delete[] mat[i]; }
+        for (int i = 0; i < MAX_V; i++) {
+            while (adj[i]) {
+                Edge* e = adj[i];
+                adj[i] = e->next;
+                delete e;
+            }
+            delete[] mat[i];
+        }
         delete[] mat;
     }
-    int addSector(const string& name) { names[n] = name; return n++; }
+
+    int addSector(const string& name) {
+        names[n] = name;
+        return n++;
+    }
+
     void addCorridor(int a, int b, int w) {      // undirected: add both directions in both structures
         if (mat[a][b] > 0) {                     // corridor already exists: only update its weight, no duplicate edge
-            for (Edge* e = adj[a]; e; e = e->next) if (e->to == b) e->w = w;
-            for (Edge* e = adj[b]; e; e = e->next) if (e->to == a) e->w = w;
+            for (Edge* e = adj[a]; e; e = e->next)
+                if (e->to == b)
+                    e->w = w;
+            for (Edge* e = adj[b]; e; e = e->next)
+                if (e->to == a)
+                    e->w = w;
             mat[a][b] = mat[b][a] = w;
             return;
         }
-        adj[a] = new Edge{ b, w, adj[a] }; adj[b] = new Edge{ a, w, adj[b] };
+        adj[a] = new Edge{ b, w, adj[a] };
+        adj[b] = new Edge{ a, w, adj[b] };
         mat[a][b] = mat[b][a] = w;
     }
-    void removeCorridor(int a, int b) { dropEdge(a, b); dropEdge(b, a); mat[a][b] = mat[b][a] = 0; }
+
+    void removeCorridor(int a, int b) {
+        dropEdge(a, b);
+        dropEdge(b, a);
+        mat[a][b] = mat[b][a] = 0;
+    }
+
     int getWeight(int a, int b) { return mat[a][b]; }          // 0 = no corridor
     int getSectorCount() { return n; }
     string nameOf(int i) { return names[i]; }
-    int indexOf(const string& name) { for (int i = 0; i < n; i++) if (names[i] == name) return i; return -1; }
+    int indexOf(const string& name) {
+        for (int i = 0; i < n; i++)
+            if (names[i] == name)
+                return i;
+        return -1;
+    }
+
     bool isRunway(int i) { return names[i].substr(0, 6) == "Runway"; }
     Edge* first(int u) { return adj[u]; }
 
@@ -714,10 +765,12 @@ public:
         cout << "--- Adjacency List ---" << endl;
         for (int i = 0; i < n; i++) {
             cout << i << " " << names[i] << " :";
-            for (Edge* e = adj[i]; e; e = e->next) cout << " -> " << names[e->to] << "(" << e->w << ")";
+            for (Edge* e = adj[i]; e; e = e->next)
+                cout << " -> " << names[e->to] << "(" << e->w << ")";
             cout << endl;
         }
     }
+
     void displayAdjacencyMatrix() {
         cout << "--- Adjacency Matrix (row/col = sector index, 0 = no corridor) ---" << endl;
         for (int i = 0; i < n; i++) {
@@ -726,27 +779,48 @@ public:
             cout << endl;
         }
     }
-    void listSectors() { for (int i = 0; i < n; i++) cout << "  [" << i << "] " << names[i] << endl; }
+
+    void listSectors() {
+        for (int i = 0; i < n; i++)
+            cout << "  [" << i << "] " << names[i] << endl;
+    }
 };
-// =====================================================================
-//  PERSON 2 | MODULE 7 : RadarSweep
+
+//  MODULE 7 : RadarSweep
 //  BFS (uses the Queue template) explores sector by sector in rings;
 //  DFS (uses the Stack template) dives deep first.
 //  Used for: radar sweep display, "is X reachable from Y", and the
 //  missing-flight search (BFS from the Control Tower, index 0).
-// =====================================================================
 
 class RadarSweep {
     SpaceGraph& g;
     // BFS core: fills visit order, hop level and parent of every vertex
     int core(int src, int* order, int* lvl, int* par) {
-        int n = g.getSectorCount(), cnt = 0; bool seen[MAX_V];
-        for (int i = 0; i < n; i++) { seen[i] = false; lvl[i] = -1; par[i] = -1; }
-        Queue<int> q; q.push(src); seen[src] = true; lvl[src] = 0;
+        int n = g.getSectorCount();
+        int cnt = 0;
+        bool seen[MAX_V];
+
+        for (int i = 0; i < n; i++) {
+            seen[i] = false;
+            lvl[i] = -1;
+            par[i] = -1;
+        }
+
+        Queue<int> q;
+        q.push(src);
+        seen[src] = true;
+        lvl[src] = 0;
+
         while (!q.empty()) {
-            int u = q.pop(); order[cnt++] = u;
+            int u = q.pop();
+            order[cnt++] = u;
             for (SpaceGraph::Edge* e = g.first(u); e; e = e->next)
-                if (!seen[e->to]) { seen[e->to] = true; lvl[e->to] = lvl[u] + 1; par[e->to] = u; q.push(e->to); }
+                if (!seen[e->to]) {
+                    seen[e->to] = true;
+                    lvl[e->to] = lvl[u] + 1;
+                    par[e->to] = u;
+                    q.push(e->to);
+                }
         }
         return cnt;
     }
@@ -754,64 +828,121 @@ public:
     RadarSweep(SpaceGraph& gr) : g(gr) {}
 
     int bfsFrom(int src) {          // prints level by level, returns number of visited sectors
-        int order[MAX_V], lvl[MAX_V], par[MAX_V];
-        int cnt = core(src, order, lvl, par), cur = -1;
+        int order[MAX_V];
+        int lvl[MAX_V];
+        int par[MAX_V];
+
+        int cnt = core(src, order, lvl, par);
+        int cur = -1;
+
         cout << "BFS from " << g.nameOf(src) << ":" << endl;
+
         for (int i = 0; i < cnt; i++) {
-            if (lvl[order[i]] != cur) { cur = lvl[order[i]]; cout << endl << "  Level " << cur << ": "; }
+            if (lvl[order[i]] != cur) {
+                cur = lvl[order[i]];
+                cout << endl << "  Level " << cur << ": ";
+            }
             cout << g.nameOf(order[i]) << " | ";
         }
-        cout << endl; return cnt;
+
+        cout << endl;
+        return cnt;
     }
+
     void withinHops(int src, int k) {
-        int order[MAX_V], lvl[MAX_V], par[MAX_V];
+        int order[MAX_V];
+        int lvl[MAX_V];
+        int par[MAX_V];
+
         int cnt = core(src, order, lvl, par);
         cout << "Sectors within " << k << " hops of " << g.nameOf(src) << ": ";
-        for (int i = 0; i < cnt; i++) if (lvl[order[i]] <= k) cout << g.nameOf(order[i]) << " | ";
+
+        for (int i = 0; i < cnt; i++) {
+            if (lvl[order[i]] <= k) {
+                cout << g.nameOf(order[i]) << " | ";
+            }
+        }
         cout << endl;
     }
+
     void dfsFrom(int src) {
-        bool seen[MAX_V]; int n = g.getSectorCount();
-        for (int i = 0; i < n; i++) seen[i] = false;
-        Stack<int> st; st.push(src);
+        bool seen[MAX_V];
+        int n = g.getSectorCount();
+
+        for (int i = 0; i < n; i++)
+            seen[i] = false;
+
+        Stack<int> st;
+        st.push(src);
+
         cout << "DFS from " << g.nameOf(src) << ": ";
+
         while (!st.empty()) {
-            int u = st.pop(); if (seen[u]) continue;
-            seen[u] = true; cout << g.nameOf(u) << " -> ";
-            for (SpaceGraph::Edge* e = g.first(u); e; e = e->next) if (!seen[e->to]) st.push(e->to);
+            int u = st.pop();
+
+            if (seen[u])
+                continue;
+
+            seen[u] = true;
+            cout << g.nameOf(u) << " -> ";
+
+            for (SpaceGraph::Edge* e = g.first(u); e; e = e->next)
+                if (!seen[e->to])
+                    st.push(e->to);
         }
         cout << "END" << endl;
     }
     // cheap yes/no path check (BFS). The engine uses this kind of check; the
     // full Dijkstra is only run when the player asks for it or plans a route.
-    bool isReachable(int a, int b) { int o[MAX_V], l[MAX_V], p[MAX_V]; core(a, o, l, p); return l[b] >= 0; }
+    bool isReachable(int a, int b) {
+        int o[MAX_V];
+        int l[MAX_V];
+        int p[MAX_V];
+
+        core(a, o, l, p);
+        return l[b] >= 0;
+    }
 
     // BFS from the Control Tower (index 0) to the last known sector, prints the path
     bool searchMissingFlight(int lastKnown) {
-        int o[MAX_V], l[MAX_V], p[MAX_V]; core(0, o, l, p);
-        if (l[lastKnown] < 0) return false;
-        int path[MAX_V], len = 0;
-        for (int v = lastKnown; v != -1; v = p[v]) path[len++] = v;      // walk parents back to the tower
+        int o[MAX_V];
+        int l[MAX_V];
+        int p[MAX_V];
+        core(0, o, l, p);
+
+        if (l[lastKnown] < 0)
+            return false;
+
+        int path[MAX_V];
+        int len = 0;
+
+        for (int v = lastKnown; v != -1; v = p[v])
+            path[len++] = v;      // walk parents back to the tower
+
         cout << "Path: ";
-        for (int i = len - 1; i >= 0; i--) cout << g.nameOf(path[i]) << (i ? " -> " : "");
-        cout << endl; return true;
+        for (int i = len - 1; i >= 0; i--)
+            cout << g.nameOf(path[i]) << (i ? " -> " : "");
+        cout << endl;
+
+        return true;
     }
 };
-// =====================================================================
-//  PERSON 2 | MODULE 8 : RouteFinder
+
+//  MODULE 8 : RouteFinder
 //  Dijkstra's shortest path with our own min-heap (Heap template) and
 //  parent tracing to rebuild the route. Weights = corridor travel time.
-//
-//  DESIGN (option 1 chosen by the team):
 //    Dijkstra is NOT run behind the player's back every tick. It runs
 //      - once when a flight is created (to give it a planned route),
 //      - when the player clears / reroutes a flight (07 / 08),
 //      - when the player asks for it (20),
 //    so a cyber attack that cuts a corridor really blocks flights until
 //    the player reacts.
-// =====================================================================
 
-struct Route { int path[MAX_V]; int len; int cost; };     // len < 2 means "no route"
+struct Route {
+    int path[MAX_V];
+    int len;
+    int cost;
+};     // len < 2 means "no route"
 
 class RouteFinder {
     SpaceGraph& g;
@@ -819,50 +950,94 @@ public:
     RouteFinder(SpaceGraph& gr) : g(gr) {}
 
     Route findFastestRoute(int src, int dest) {
-        const int INF = 999999; int n = g.getSectorCount();
-        int dist[MAX_V], par[MAX_V]; bool done[MAX_V];
-        for (int i = 0; i < n; i++) { dist[i] = INF; par[i] = -1; done[i] = false; }
-        Heap<int> h; dist[src] = 0; h.push(0, src);
+        const int INF = 999999;
+        int n = g.getSectorCount();
+
+        int dist[MAX_V];
+        int par[MAX_V];
+        bool done[MAX_V];
+
+        for (int i = 0; i < n; i++) {
+            dist[i] = INF;
+            par[i] = -1;
+            done[i] = false;
+        }
+
+        Heap<int> h;
+        dist[src] = 0;
+        h.push(0, src);
         while (!h.empty()) {
-            int u = h.pop(); if (done[u]) continue;
+            int u = h.pop();
+            if (done[u])
+                continue;
             done[u] = true;
+
             for (int v = 0; v < n; v++) {               // edge weights from the adjacency matrix
                 int w = g.getWeight(u, v);
-                if (w > 0 && !done[v] && dist[u] + w < dist[v]) { dist[v] = dist[u] + w; par[v] = u; h.push(dist[v], v); }
+                if (w > 0 && !done[v] && dist[u] + w < dist[v]) {
+                    dist[v] = dist[u] + w;
+                    par[v] = u;
+                    h.push(dist[v], v);
+                }
             }
         }
-        Route r; r.len = 0; r.cost = -1;
-        if (dist[dest] >= INF) return r;                // unreachable (e.g. corridor disabled)
-        int tmp[MAX_V], c = 0;
-        for (int v = dest; v != -1; v = par[v]) tmp[c++] = v;       // parent tracing, dest -> src
-        for (int i = c - 1; i >= 0; i--) r.path[r.len++] = tmp[i];  // reverse into src -> dest
+
+        Route r;
+        r.len = 0;
+        r.cost = -1;
+
+        if (dist[dest] >= INF)
+            return r;                // unreachable (e.g. corridor disabled)
+
+        int tmp[MAX_V];
+        int c = 0;
+
+        for (int v = dest; v != -1; v = par[v])
+            tmp[c++] = v;       // parent tracing, dest -> src
+
+        for (int i = c - 1; i >= 0; i--)
+            r.path[r.len++] = tmp[i];  // reverse into src -> dest
+
         r.cost = dist[dest]; return r;
     }
+
     void printRoute(Route r) {
-        if (r.len < 2) { cout << "No route available." << endl; return; }
-        for (int i = 0; i < r.len; i++) cout << g.nameOf(r.path[i]) << (i < r.len - 1 ? " -> " : "");
+        if (r.len < 2) {
+            cout << "No route available." << endl;
+            return;
+        }
+
+        for (int i = 0; i < r.len; i++)
+            cout << g.nameOf(r.path[i]) << (i < r.len - 1 ? " -> " : "");
+
         cout << endl << "Total travel time: " << r.cost << " ticks" << endl;
     }
     // nearest EMERGENCY-capable runway (Runway 12 or 09) from a sector, -1 if none reachable
     int nearestEmergencyRunway(int src) {
-        int a = g.indexOf("Runway 12"), b = g.indexOf("Runway 09"), best = -1, bc = 999999;
+        int a = g.indexOf("Runway 12");
+        int b = g.indexOf("Runway 09");
+        int best = -1;
+        int bc = 999999;
+
         int c[2] = { a, b };
-        for (int i = 0; i < 2; i++) if (c[i] >= 0) { Route r = findFastestRoute(src, c[i]); if (r.len > 1 && r.cost < bc) { bc = r.cost; best = c[i]; } }
+        for (int i = 0; i < 2; i++)
+            if (c[i] >= 0) {
+                Route r = findFastestRoute(src, c[i]);
+                if (r.len > 1 && r.cost < bc) {
+                    bc = r.cost;
+                    best = c[i];
+                }
+            }
         return best;
     }
 };
 
-// =====================================================================
-//  >>>>>>>>>>>>>>>>>>>>  PERSON 3 STARTS HERE  <<<<<<<<<<<<<<<<<<<<<
+
 //  Integration & Game: Modules 9 (RadarMST), 10 (GameEngine), 11 (LeaderBoard)
-//
-//  REQUIRES (Person 1's Snap struct must contain the field "chain"):
-//      struct Snap { int kind, alertIdx, priority, window, arrival, delta, chain;
-//                    string callsign, runway, sector; bool cleared, handled, cut; };
-// =====================================================================
+
 
 // =====================================================================
-//  PERSON 3 | MODULE 9 : RadarMST
+//   MODULE 9 : RadarMST
 //  Kruskal's minimum spanning tree: the cheapest set of corridors that
 //  still connects every sector. Own insertion sort + union-find (disjoint
 //  sets with path compression). If a cyber attack disabled a corridor the
@@ -907,9 +1082,8 @@ public:
     }
 };
 
-
 // =====================================================================
-//  PERSON 3 | MODULE 11 : LeaderBoard
+//   MODULE 11 : LeaderBoard
 //  Persistent results in leaderboard.txt (one line per game, fields
 //  separated by '|'). Also holds the file loaders for flights, crew,
 //  airspace and scenario so all file I/O lives in one place.
@@ -1015,10 +1189,8 @@ public:
     }
 };
 
-
-
 // =====================================================================
-//  PERSON 3 | MODULE 10 : GameEngine
+//  MODULE 10 : GameEngine
 //  Ties every module into the game loop. One TICK = one turn = 30 s.
 //  Each turn the player gets 2 actions; the world then advances by itself:
 //      fuel burn -> flights move / land / crash -> cyber and missing-flight
@@ -1090,7 +1262,7 @@ class GameEngine {
         if (s < 0 || r < 0 || !g.isRunway(r) || g.isRunway(s)) { cout << "[ATC Error] Bad sector/runway for " << cs << endl; return nullptr; }
         Flight* f = new Flight;
         f->callsign = cs; f->type = type; f->airline = airline; f->origin = "Unknown"; f->dest = "BitLand"; f->threat = threat;
-        f->sector = sector; f->runway = runway; f->pax = pax; f->fuel = fuel; f->priority = prio; f->arrivalTick = tick; f->window = windowFor(prio);
+        f->sector = sector; f->runway = runway; f->pax = pax; f->fuel = fuel; f->priority = prio; f->arrivalTick = tick; f->window = windowFor(prio, threat);   // FIX: pass the threat group so hijack windows differ per group
         if (!reg.addFlight(f)) { cout << "[ATC Error] Duplicate callsign or registry full: " << cs << endl; delete f; return nullptr; }
         bst.insert(f); avl.insert(f); dispatch(f);
         planRoute(f);
@@ -1426,7 +1598,7 @@ class GameEngine {
         Flight* f = askFlight(); if (!f) return false;
         if (f->priority < 6 || f->handled) { wrong(f->callsign + " cannot be escalated further."); return false; }
         Snap b = cap(f);
-        f->priority--; f->window = windowFor(f->priority); f->arrivalTick = tick; dispatch(f);
+        f->priority--; f->window = windowFor(f->priority, f->threat); f->arrivalTick = tick; dispatch(f);
         cout << f->callsign << " priority raised to " << PRIO_NAME[f->priority] << "." << endl;
         hist.pushSnapshot(b); hist.logCommand("ESCALATE", f->callsign, tick); return true;
     }
@@ -1611,7 +1783,7 @@ public:
 };
 
 // =====================================================================
-//  PERSON 3 | Main menu (entry point)
+//   Main menu (entry point)
 //  Optional: pass a number on the command line to get a repeatable game
 //  (same random seed), e.g.  ./mayday 42
 // =====================================================================
@@ -1631,4 +1803,3 @@ int main(int argc, char** argv) {
     }
     return 0;
 }
-// --------------- END OF PERSON 3 ---------------
